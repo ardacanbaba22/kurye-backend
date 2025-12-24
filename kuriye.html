@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>Kurye Takip</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f4f4f4; }
+        .container { max-width: 600px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+        h1 { color: #343a40; }
+        button { padding: 10px 15px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; margin-top: 10px; margin-right: 10px; }
+        button:hover { background: #1e7e34; }
+        .red-btn { background: #dc3545; }
+        .red-btn:hover { background: #c82333; }
+        .info-btn { background: #17a2b8; }
+        .info-btn:hover { background: #138496; }
+        .output { margin-top: 15px; padding: 10px; border-radius: 4px; }
+        .success { background: #d4edda; color: #155724; }
+        .error { background: #f8d7da; color: #721c24; }
+        .status-badge { display: inline-block; padding: 5px 10px; background-color: #ffc107; border-radius: 5px; color: #333; font-weight: bold; }
+        input { padding: 8px; margin-bottom: 10px; border: 1px solid #ddd; border-radius: 4px; }
+        /* Yeni Duyuru Stili */
+        #announcement-panel { border: 2px solid #007bff; padding: 15px; margin-top: 20px; border-radius: 8px; background: #f0f8ff; }
+        #announcement-panel h3 { color: #007bff; }
+        #courier-list-output { white-space: pre-wrap; word-wrap: break-word; font-family: monospace; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Kurye Giriş ve Vardiya Yönetimi</h1>
+        <div id="courier-status">Lütfen Giriş Yapın</div>
+        <hr>
+
+        <div id="login-section">
+            <h2>Kurye Girişi</h2>
+            <form id="login-form">
+                <input type="text" id="c_kurye_id" placeholder="Kurye ID" required><br>
+                <input type="password" id="c_sifre" placeholder="Şifre" required><br>
+                <button type="submit">Giriş Yap</button>
+            </form>
+            <div id="login-output" class="output"></div>
+        </div>
+
+        <div id="shift-section" style="display:none;">
+            <h2>Vardiya İşlemleri</h2>
+            <p>Anlık Konum: <span id="current-location">Konum alınıyor...</span></p>
+            <p>Otomatik Konum Takip Durumu: <span id="tracking-status" style="font-weight: bold;">Kapalı</span></p>
+            <button id="shift-in-btn">Vardiya Giriş</button>
+            <button id="shift-out-btn" class="red-btn">Vardiya Çıkış</button>
+            <div id="shift-output" class="output"></div>
+        </div>
+
+        <div id="announcement-panel">
+            <h2>📢 Genel Duyuru / Vardiya Planı</h2>
+            <h3 id="announcement-title">Plan Yükleniyor...</h3>
+            <p><strong>Yayınlanma Tarihi:</strong> <span id="announcement-date">Yok</span></p>
+            <hr>
+            <p id="announcement-content">Detaylı içerik bekleniyor...</p>
+            <p><strong>Planlanan Kurye Listesi:</strong></p>
+            <div id="courier-list-output">Liste yükleniyor...</div>
+            <button id="refresh-announcement" class="info-btn">Listeyi Güncelle</button>
+        </div>
+
+    </div>
+
+    <script>
+        const API_BASE_URL = 'http://localhost:5000/api'; 
+        let currentToken = null;
+        let locationInterval = null;
+        const LOCATION_REFRESH_INTERVAL = 10000; // Her 10 saniyede bir konum gönder
+
+        // Yardımcı Çıktı Fonksiyonu
+        function displayShiftOutput(message, isSuccess) {
+            const outputDiv = document.getElementById('shift-output');
+            outputDiv.textContent = message;
+            outputDiv.className = `output ${isSuccess ? 'success' : 'error'}`;
+        }
+        
+        // Tarayıcı GPS Konumunu Alma
+        function getGeolocation() {
+            return new Promise((resolve, reject) => {
+                if (!navigator.geolocation) {
+                    reject('Tarayıcınız coğrafi konumu desteklemiyor.');
+                    return;
+                }
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                        const lat = pos.coords.latitude;
+                        const lon = pos.coords.longitude;
+                        document.getElementById('current-location').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+                        resolve({ lat, lon });
+                    },
+                    (err) => {
+                        reject(`Konum hatası (${err.code}): ${err.message}. Lütfen GPS'i açın.`);
+                    },
+                    { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+                );
+            });
+        }
+        
+        // --- OTOMATİK KONUM TAKİBİNİ BAŞLATAN FONKSİYON ---
+        function startLocationTracking(token) {
+            if (locationInterval) {
+                clearInterval(locationInterval);
+            }
+            
+            const sendLocation = () => {
+                document.getElementById('tracking-status').textContent = 'Konum alınıyor...';
+                
+                getGeolocation().then(async ({ lat, lon }) => {
+                    try {
+                        const response = await fetch(`${API_BASE_URL}/courier/konum-gonder`, {
+                            method: 'POST',
+                            headers: { 
+                                'Content-Type': 'application/json',
+                                'Authorization': `Bearer ${token}`
+                            },
+                            body: JSON.stringify({ lat, lon })
+                        });
+
+                        if (response.ok) {
+                            document.getElementById('tracking-status').textContent = 'Aktif (10sn)';
+                        } else {
+                            document.getElementById('tracking-status').textContent = 'Hata';
+                            displayShiftOutput(`Konum gönderme hatası: ${response.status}`, false);
+                        }
+                    } catch (error) {
+                        document.getElementById('tracking-status').textContent = 'Bağlantı Hatası';
+                        displayShiftOutput("Konum gönderme bağlantı hatası.", false);
+                    }
+                }).catch(err => {
+                     document.getElementById('tracking-status').textContent = 'GPS Kapalı';
+                     // displayShiftOutput(`Konum alınamadı: ${err}`, false); // Sürekli uyarı vermesin
+                 });
+            };
+
+            sendLocation();
+            locationInterval = setInterval(sendLocation, LOCATION_REFRESH_INTERVAL);
+        }
+        // --- OTOMATİK KONUM TAKİBİ SONU ---
+
+        // 1. Giriş İşlemi
+        document.getElementById('login-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const outputDiv = document.getElementById('login-output');
+            outputDiv.className = 'output';
+
+            const data = {
+                kurye_id: document.getElementById('c_kurye_id').value,
+                sifre: document.getElementById('c_sifre').value
+            };
+
+            try {
+                const response = await fetch(`${API_BASE_URL}/auth/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                const result = await response.json();
+
+                if (response.ok) {
+                    currentToken = result.token; 
+                    document.getElementById('courier-status').innerHTML = `<span class="status-badge">Giriş Yapıldı: ${result.kuryeId}</span>`;
+                    document.getElementById('login-section').style.display = 'none';
+                    document.getElementById('shift-section').style.display = 'block';
+                    outputDiv.className = 'output success';
+                    outputDiv.textContent = 'Giriş Başarılı!';
+                    
+                    startLocationTracking(currentToken); 
+                    
+                } else {
+                    outputDiv.className = 'output error';
+                    outputDiv.textContent = `HATA (${response.status}): ${result.message || 'Kimlik doğrulama başarısız.'}`;
+                }
+            } catch (error) {
+                outputDiv.className = 'output error';
+                outputDiv.textContent = 'Bağlantı Hatası: Sunucuya erişilemiyor. (Port 5000)';
+            }
+        });
+        
+        // Ortak API Çağrısı Fonksiyonu (Vardiya Giriş/Çıkış)
+        async function callShiftApi(endpoint) {
+            if (!currentToken) {
+                displayShiftOutput('Giriş yapmalısınız.', false);
+                return false;
+            }
+            
+            try {
+                const { lat, lon } = await getGeolocation(); 
+                
+                const response = await fetch(`${API_BASE_URL}/courier/${endpoint}`, {
+                    method: 'POST',
+                    headers: { 
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${currentToken}` 
+                    },
+                    body: JSON.stringify({ lat, lon })
+                });
+
+                const result = await response.json();
+                
+                if (response.ok) {
+                    displayShiftOutput(`BAŞARILI: ${result.message}`, true);
+                    return true; 
+                } else {
+                    displayShiftOutput(`HATA (${response.status}): ${result.message}`, false);
+                    return false;
+                }
+
+            } catch (error) {
+                displayShiftOutput(`İşlem Başarısız: ${error}`, false);
+                return false;
+            }
+        }
+
+        // 2. Vardiya Giriş
+        document.getElementById('shift-in-btn').addEventListener('click', () => {
+            callShiftApi('vardiya-giris');
+        });
+
+        // 3. Vardiya Çıkış (Başarılı çıkışta takibi durdurur)
+        document.getElementById('shift-out-btn').addEventListener('click', async () => {
+            const success = await callShiftApi('vardiya-cikis');
+            
+            if (success) {
+                if (locationInterval) {
+                    clearInterval(locationInterval);
+                    locationInterval = null;
+                    document.getElementById('tracking-status').textContent = 'Kapalı (Çıkış Yapıldı)';
+                }
+            }
+        });
+
+        // --- YENİ: DUYURU ÇEKME FONKSİYONU ---
+        function formatTimestampDuyuru(timestamp) {
+            if (timestamp && timestamp._seconds && timestamp._nanoseconds) {
+                return new Date(timestamp._seconds * 1000 + timestamp._nanoseconds / 1000000).toLocaleString('tr-TR');
+            }
+            return 'Bilinmiyor';
+        }
+
+        async function fetchAnnouncement() {
+            const titleElement = document.getElementById('announcement-title');
+            const contentElement = document.getElementById('announcement-content');
+            const dateElement = document.getElementById('announcement-date');
+            const listOutputElement = document.getElementById('courier-list-output');
+
+            titleElement.textContent = 'Yükleniyor...';
+            contentElement.textContent = 'Veri çekiliyor...';
+            listOutputElement.textContent = 'Liste çekiliyor...';
+            dateElement.textContent = '...';
+
+            try {
+                const response = await fetch(`${API_BASE_URL}/courier/duyuru-cek`);
+                const result = await response.json();
+
+                if (response.ok && result.duyuru) {
+                    const duyuru = result.duyuru;
+                    titleElement.textContent = duyuru.baslik;
+                    contentElement.textContent = duyuru.icerik;
+                    dateElement.textContent = formatTimestampDuyuru(duyuru.tarih);
+                    
+                    // Listeyi satır satır göster
+                    listOutputElement.textContent = duyuru.kurye_listesi.join('\n');
+                    listOutputElement.style.color = 'green';
+                } else {
+                    titleElement.textContent = 'Plan Yok';
+                    contentElement.textContent = result.message || 'Yayınlanmış aktif duyuru bulunamadı.';
+                    listOutputElement.textContent = '---';
+                    listOutputElement.style.color = 'red';
+                }
+
+            } catch (error) {
+                titleElement.textContent = 'HATA: Bağlantı';
+                contentElement.textContent = 'Sunucuya erişim hatası.';
+                listOutputElement.textContent = '---';
+                listOutputElement.style.color = 'red';
+            }
+        }
+
+        // Sayfa yüklendiğinde ve Butona basıldığında duyuruyu çek
+        document.addEventListener('DOMContentLoaded', fetchAnnouncement);
+        document.getElementById('refresh-announcement').addEventListener('click', fetchAnnouncement);
+        
+    </script>
+</body>
+</html>
